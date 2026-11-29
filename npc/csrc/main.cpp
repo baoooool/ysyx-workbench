@@ -1,219 +1,395 @@
 
 #include <iostream>
-#include <cstdlib>
+#include <iomanip>
+#include <vector>
 #include <cstdint>
 
-#include "Vtop.h"
+#include "Vps2_receiver.h"
 #include "verilated.h"
 #include "verilated_vcd_c.h"
 
-int main(int argc, char** argv) {
+// ============================================================
+// Simulation configuration
+// ============================================================
 
-    // =====================================================
-    // 1. 创建 Verilator 仿真上下文
-    // =====================================================
+// FPGA system clock: 50 MHz
+// System clock period: 20 ns
+//
+// PS/2 clock frequency: approximately 16.7 kHz
+// PS/2 clock period: approximately 60 us
+//
+// Half period = 30 us = 1500 system clock cycles
+constexpr int PS2_HALF_PERIOD_CYCLES = 1500;
 
-    VerilatedContext context;
+// ============================================================
+// Testbench
+// ============================================================
 
-    context.commandArgs(argc, argv);
+class Testbench {
+public:
 
-    // 开启波形追踪
-    context.traceEverOn(true);
+    Vps2_receiver dut;
+    VerilatedVcdC trace;
 
-    // 创建 Verilog 顶层模块
-    Vtop top{&context};
+    vluint64_t sim_time = 0;
 
+    bool prev_valid = false;
 
-    // =====================================================
-    // 2. 创建 VCD 波形记录器
-    // =====================================================
+    std::vector<uint8_t> received_data;
 
-    VerilatedVcdC tfp;
+    // --------------------------------------------------------
+    // Constructor
+    // --------------------------------------------------------
 
-    top.trace(&tfp, 99);
+    Testbench() {
 
-    tfp.open("wave.vcd");
+        Verilated::traceEverOn(true);
 
+        // Initial signal values
+        dut.clk      = 0;
+        dut.rst_n    = 0;
+        dut.ps2_clk  = 1;
+        dut.ps2_data = 1;
 
-    // =====================================================
-    // 3. 设置仿真时钟
-    // =====================================================
+        // Enable waveform tracing
+        dut.trace(&trace, 99);
+        trace.open("ps2_receiver.vcd");
 
-    // timescale 1ns/1ps
-    // 5000 个时间精度单位 = 5000ps = 5ns
-    constexpr uint64_t HALF_PERIOD = 5000;
+        eval();
+    }
 
-    // 记录测试失败次数
-    int failed = 0;
+    // --------------------------------------------------------
+    // Destructor
+    // --------------------------------------------------------
 
+    ~Testbench() {
 
-    // =====================================================
-    // 4. 初始化输入信号
-    // =====================================================
+        trace.close();
 
-    top.clk = 0;
-    top.rst_n = 0;
-    top.en = 0;
+        dut.final();
+    }
 
-    top.eval();
+    // --------------------------------------------------------
+    // Evaluate DUT and monitor outputs
+    // --------------------------------------------------------
 
-    // 记录初始状态
-    tfp.dump(context.time());
+    void eval() {
 
+        dut.eval();
 
-    // =====================================================
-    // 5. 定义时钟边沿函数
-    // =====================================================
+        trace.dump(sim_time);
+        sim_time += 10;  // 10 ns per simulation half-step
 
-    // 上升沿
-    auto rising_edge = [&]() {
+        // Monitor data_valid rising edge
+        bool valid = (dut.data_valid != 0);
 
-        context.timeInc(HALF_PERIOD);
+        if (valid && !prev_valid) {
 
-        top.clk = 1;
+            uint8_t value = static_cast<uint8_t>(dut.data);
 
-        top.eval();
+            received_data.push_back(value);
 
-        tfp.dump(context.time());
-    };
+            std::cout
+                << "[RX] data_valid = 1, data = 0x"
+                << std::hex
+                << std::uppercase
+                << std::setw(2)
+                << std::setfill('0')
+                << static_cast<int>(value)
+                << std::dec
+                << std::endl;
+        }
 
+        prev_valid = valid;
+    }
 
-    // 下降沿，同时更新控制信号
-    auto falling_edge = [&](int rst_n, int en) {
+    // --------------------------------------------------------
+    // One FPGA system clock cycle
+    // --------------------------------------------------------
 
-        context.timeInc(HALF_PERIOD);
+    void tick() {
 
-        top.clk = 0;
+        dut.clk = 0;
+        eval();
 
-        top.rst_n = rst_n;
-        top.en = en;
+        dut.clk = 1;
+        eval();
+    }
 
-        top.eval();
+    // --------------------------------------------------------
+    // Run N system clock cycles
+    // --------------------------------------------------------
 
-        tfp.dump(context.time());
-    };
+    void run_cycles(int cycles) {
 
+        for (int i = 0; i < cycles; i++) {
+            tick();
+        }
+    }
 
-    // =====================================================
-    // 6. 定义测试结果检查函数
-    // =====================================================
+    // --------------------------------------------------------
+    // Reset
+    // --------------------------------------------------------
 
-    auto check = [&](const char* name, int expected) {
+    void reset() {
 
-        int actual = top.count;
+        std::cout << "\n========== RESET ==========\n";
+
+        dut.clk      = 0;
+        dut.rst_n    = 0;
+        dut.ps2_clk  = 1;
+        dut.ps2_data = 1;
+
+        run_cycles(10);
+
+        dut.rst_n = 1;
+
+        run_cycles(10);
+
+        std::cout << "[RESET] Done\n";
+    }
+
+    // --------------------------------------------------------
+    // Calculate PS/2 odd parity bit
+    // --------------------------------------------------------
+
+    uint8_t odd_parity(uint8_t data) {
+
+        int ones = 0;
+
+        for (int i = 0; i < 8; i++) {
+            ones += (data >> i) & 0x01;
+        }
+
+        // Total number of 1s including parity must be odd
+        return (ones % 2 == 0) ? 1 : 0;
+    }
+
+    // --------------------------------------------------------
+    // Send one PS/2 bit
+    //
+    // Data is prepared while CLK is high.
+    // Receiver samples DATA at CLK falling edge.
+    // --------------------------------------------------------
+
+    void send_bit(uint8_t bit) {
+
+        // Prepare data
+        dut.ps2_data = bit;
+
+        // Data setup time
+        run_cycles(PS2_HALF_PERIOD_CYCLES);
+
+        // Falling edge: receiver samples data
+        dut.ps2_clk = 0;
+
+        run_cycles(PS2_HALF_PERIOD_CYCLES);
+
+        // Rising edge
+        dut.ps2_clk = 1;
+    }
+
+    // --------------------------------------------------------
+    // Send one complete PS/2 frame
+    //
+    // Frame:
+    // START + 8 DATA + PARITY + STOP
+    //
+    // Data transmission order: LSB first
+    //
+    // corrupt_parity:
+    //     1 = deliberately send wrong parity
+    //
+    // bad_stop:
+    //     1 = deliberately send STOP = 0
+    // --------------------------------------------------------
+
+    void send_frame(
+        uint8_t data,
+        bool corrupt_parity = false,
+        bool bad_stop = false
+    ) {
 
         std::cout
-            << "[t=" << context.time() / 1000.0 << " ns] "
-            << name
-            << " | count=" << actual
-            << " expected=" << expected;
+            << "\n[TX] Send data = 0x"
+            << std::hex
+            << std::uppercase
+            << std::setw(2)
+            << std::setfill('0')
+            << static_cast<int>(data)
+            << std::dec
+            << std::endl;
 
-        if (actual == expected) {
-            std::cout << " PASS" << std::endl;
-        } else {
-            std::cout << " FAIL" << std::endl;
-            failed++;
+        // 1. START bit = 0
+        send_bit(0);
+
+        // 2. Eight data bits, LSB first
+        for (int i = 0; i < 8; i++) {
+
+            uint8_t bit = (data >> i) & 0x01;
+
+            send_bit(bit);
         }
-    };
 
+        // 3. Odd parity bit
+        uint8_t parity = odd_parity(data);
 
-    // =====================================================
-    // 7. 定义完整测试周期
-    // =====================================================
+        if (corrupt_parity) {
+            parity ^= 1;
+            std::cout << "[TX] Inject parity error\n";
+        }
 
-    auto run_cycle = [&](const char* name,
-                         int rst_n,
-                         int en,
-                         int expected) {
+        send_bit(parity);
 
-        // 下降沿：更新控制信号
-        falling_edge(rst_n, en);
+        // 4. STOP bit
+        uint8_t stop_bit = bad_stop ? 0 : 1;
 
-        // 上升沿：触发硬件逻辑
-        rising_edge();
+        if (bad_stop) {
+            std::cout << "[TX] Inject stop-bit error\n";
+        }
 
-        // 检查计数器输出
-        check(name, expected);
-    };
+        send_bit(stop_bit);
 
+        // Return DATA to idle level
+        dut.ps2_data = 1;
 
-    // =====================================================
-    // 8. 开始测试
-    // =====================================================
-
-    std::cout << "\n========== Counter Simulation ==========\n";
-
-    // 测试 1：初始同步复位
-    rising_edge();
-    check("Initial reset", 0);
-
-
-    // 测试 2：正常计数
-    run_cycle("Increment 1", 1, 1, 1);
-    run_cycle("Increment 2", 1, 1, 2);
-
-
-    // 测试 3：使能控制
-    run_cycle("Disable counter", 1, 0, 2);
-    run_cycle("Enable counter", 1, 1, 3);
-
-
-    // 测试 4：连续计数
-    int expected = 3;
-
-    for (int i = 0; i < 12; i++) {
-
-        expected = (expected + 1) & 0x0F;
-
-        run_cycle("Counting", 1, 1, expected);
+        // Leave sufficient idle time between frames
+        run_cycles(PS2_HALF_PERIOD_CYCLES * 2);
     }
 
+    // --------------------------------------------------------
+    // Print received data
+    // --------------------------------------------------------
 
-    // 测试 5：溢出测试
-    expected = (expected + 1) & 0x0F;
+    void print_received() {
 
-    run_cycle("Overflow 15 -> 0", 1, 1, expected);
+        std::cout << "\n========== RECEIVED DATA ==========\n";
 
+        for (size_t i = 0; i < received_data.size(); i++) {
 
-    // 测试 6：复位优先级
-    run_cycle("Reset priority", 0, 1, 0);
-
-
-    // 测试 7：复位后重新计数
-    run_cycle("Count after reset", 1, 1, 1);
-
-
-    // =====================================================
-    // 9. 结束仿真
-    // =====================================================
-
-    // 最后再产生一个下降沿，完整显示最后一个高电平区间
-    falling_edge(1, 1);
-
-    // 结束 Verilog 模型
-    top.final();
-
-    // 关闭 VCD 文件
-    tfp.close();
-
-
-    // =====================================================
-    // 10. 输出测试总结
-    // =====================================================
-
-    std::cout << "\n========== Simulation Summary ==========\n";
-
-    if (failed == 0) {
-
-        std::cout << "All tests passed!" << std::endl;
-
-    } else {
-
-        std::cout << failed << " test(s) failed!" << std::endl;
-
+            std::cout
+                << "Frame "
+                << i
+                << " : 0x"
+                << std::hex
+                << std::uppercase
+                << std::setw(2)
+                << std::setfill('0')
+                << static_cast<int>(received_data[i])
+                << std::dec
+                << std::endl;
+        }
     }
 
-    std::cout << "Waveform saved to wave.vcd" << std::endl;
+    // --------------------------------------------------------
+    // Compare received data with expected data
+    // --------------------------------------------------------
 
-    return (failed == 0) ? EXIT_SUCCESS : EXIT_FAILURE;
+    bool check_result(const std::vector<uint8_t>& expected) {
+
+        print_received();
+
+        std::cout << "\n========== TEST RESULT ==========\n";
+
+        if (received_data.size() != expected.size()) {
+
+            std::cout
+                << "[FAIL] Expected "
+                << expected.size()
+                << " frames, received "
+                << received_data.size()
+                << " frames.\n";
+
+            return false;
+        }
+
+        for (size_t i = 0; i < expected.size(); i++) {
+
+            if (received_data[i] != expected[i]) {
+
+                std::cout
+                    << "[FAIL] Frame "
+                    << i
+                    << " mismatch: expected 0x"
+                    << std::hex
+                    << static_cast<int>(expected[i])
+                    << ", got 0x"
+                    << static_cast<int>(received_data[i])
+                    << std::dec
+                    << "\n";
+
+                return false;
+            }
+        }
+
+        std::cout << "[PASS] All received data are correct!\n";
+
+        return true;
+    }
+};
+
+// ============================================================
+// Main
+// ============================================================
+
+int main(int argc, char** argv) {
+
+    Verilated::commandArgs(argc, argv);
+
+    Testbench tb;
+
+    // --------------------------------------------------------
+    // 1. Reset DUT
+    // --------------------------------------------------------
+
+    tb.reset();
+
+    // --------------------------------------------------------
+    // 2. Normal frames
+    // --------------------------------------------------------
+
+    tb.send_frame(0x15);  // Q make code (Set 2)
+    tb.send_frame(0x1D);  // W make code (Set 2)
+    tb.send_frame(0x96);  // Bit-order test
+
+    // --------------------------------------------------------
+    // 3. Invalid parity frame
+    // --------------------------------------------------------
+
+    tb.send_frame(0x55, true, false);
+
+    // --------------------------------------------------------
+    // 4. Invalid stop-bit frame
+    // --------------------------------------------------------
+
+    tb.send_frame(0xAA, false, true);
+
+    // --------------------------------------------------------
+    // 5. Test recovery after errors
+    // --------------------------------------------------------
+
+    tb.send_frame(0xF0);  // Break code prefix
+    tb.send_frame(0x15);  // Q break code
+
+    // --------------------------------------------------------
+    // 6. Check results
+    // --------------------------------------------------------
+
+    const std::vector<uint8_t> expected = {
+        0x15,
+        0x1D,
+        0x96,
+        0xF0,
+        0x15
+    };
+
+    bool pass = tb.check_result(expected);
+
+    // --------------------------------------------------------
+    // 7. Finish
+    // --------------------------------------------------------
+
+    std::cout << "\nWaveform: ps2_receiver.vcd\n";
+
+    return pass ? 0 : 1;
 }
