@@ -1,395 +1,244 @@
-
-#include <iostream>
-#include <iomanip>
-#include <vector>
+// ============================================================
+// main.cpp  —  Co-simulation Testbench (DUT vs sEMU)
+// 程序文件: resource/program.hex  (与 Verilog $readmemh 同一文件)
+// ============================================================
+#include <cstdio>
 #include <cstdint>
+#include <string>
+#include <vector>
+#include <array>
+#include <fstream>
+#include <sstream>
 
-#include "Vps2_receiver.h"
+#include "Vtop.h"
 #include "verilated.h"
 #include "verilated_vcd_c.h"
+#include "sEMU.h"                     // 注意大小写与实际文件名一致
 
-// ============================================================
-// Simulation configuration
-// ============================================================
-
-// FPGA system clock: 50 MHz
-// System clock period: 20 ns
-//
-// PS/2 clock frequency: approximately 16.7 kHz
-// PS/2 clock period: approximately 60 us
-//
-// Half period = 30 us = 1500 system clock cycles
-constexpr int PS2_HALF_PERIOD_CYCLES = 1500;
-
-// ============================================================
+// ------------------------------------------------------------
 // Testbench
-// ============================================================
-
+// ------------------------------------------------------------
 class Testbench {
 public:
-
-    Vps2_receiver dut;
-    VerilatedVcdC trace;
-
+    Vtop* dut;
+    VerilatedVcdC* trace;
     vluint64_t sim_time = 0;
-
-    bool prev_valid = false;
-
-    std::vector<uint8_t> received_data;
-
-    // --------------------------------------------------------
-    // Constructor
-    // --------------------------------------------------------
+    int max_step = 50;               // 128 字节程序 + 余量
 
     Testbench() {
-
         Verilated::traceEverOn(true);
-
-        // Initial signal values
-        dut.clk      = 0;
-        dut.rst_n    = 0;
-        dut.ps2_clk  = 1;
-        dut.ps2_data = 1;
-
-        // Enable waveform tracing
-        dut.trace(&trace, 99);
-        trace.open("ps2_receiver.vcd");
-
-        eval();
+        dut = new Vtop;
+        trace = new VerilatedVcdC;
+        dut->trace(trace, 99);
+        trace->open("top.vcd");
+        dut->clk = 0;
+        dut->rst_n = 0;
+        dut->eval();
     }
-
-    // --------------------------------------------------------
-    // Destructor
-    // --------------------------------------------------------
 
     ~Testbench() {
-
-        trace.close();
-
-        dut.final();
+        trace->close();
+        dut->final();
+        delete trace;
+        delete dut;
     }
 
-    // --------------------------------------------------------
-    // Evaluate DUT and monitor outputs
-    // --------------------------------------------------------
-
-    void eval() {
-
-        dut.eval();
-
-        trace.dump(sim_time);
-        sim_time += 10;  // 10 ns per simulation half-step
-
-        // Monitor data_valid rising edge
-        bool valid = (dut.data_valid != 0);
-
-        if (valid && !prev_valid) {
-
-            uint8_t value = static_cast<uint8_t>(dut.data);
-
-            received_data.push_back(value);
-
-            std::cout
-                << "[RX] data_valid = 1, data = 0x"
-                << std::hex
-                << std::uppercase
-                << std::setw(2)
-                << std::setfill('0')
-                << static_cast<int>(value)
-                << std::dec
-                << std::endl;
-        }
-
-        prev_valid = valid;
+    void single_cycle() {
+        dut->clk = 0; dut->eval();
+        trace->dump(sim_time++);
+        dut->clk = 1; dut->eval();
+        trace->dump(sim_time++);
     }
 
-    // --------------------------------------------------------
-    // One FPGA system clock cycle
-    // --------------------------------------------------------
-
-    void tick() {
-
-        dut.clk = 0;
-        eval();
-
-        dut.clk = 1;
-        eval();
-    }
-
-    // --------------------------------------------------------
-    // Run N system clock cycles
-    // --------------------------------------------------------
-
-    void run_cycles(int cycles) {
-
-        for (int i = 0; i < cycles; i++) {
-            tick();
-        }
-    }
-
-    // --------------------------------------------------------
-    // Reset
-    // --------------------------------------------------------
-
-    void reset() {
-
-        std::cout << "\n========== RESET ==========\n";
-
-        dut.clk      = 0;
-        dut.rst_n    = 0;
-        dut.ps2_clk  = 1;
-        dut.ps2_data = 1;
-
-        run_cycles(10);
-
-        dut.rst_n = 1;
-
-        run_cycles(10);
-
-        std::cout << "[RESET] Done\n";
-    }
-
-    // --------------------------------------------------------
-    // Calculate PS/2 odd parity bit
-    // --------------------------------------------------------
-
-    uint8_t odd_parity(uint8_t data) {
-
-        int ones = 0;
-
-        for (int i = 0; i < 8; i++) {
-            ones += (data >> i) & 0x01;
-        }
-
-        // Total number of 1s including parity must be odd
-        return (ones % 2 == 0) ? 1 : 0;
-    }
-
-    // --------------------------------------------------------
-    // Send one PS/2 bit
-    //
-    // Data is prepared while CLK is high.
-    // Receiver samples DATA at CLK falling edge.
-    // --------------------------------------------------------
-
-    void send_bit(uint8_t bit) {
-
-        // Prepare data
-        dut.ps2_data = bit;
-
-        // Data setup time
-        run_cycles(PS2_HALF_PERIOD_CYCLES);
-
-        // Falling edge: receiver samples data
-        dut.ps2_clk = 0;
-
-        run_cycles(PS2_HALF_PERIOD_CYCLES);
-
-        // Rising edge
-        dut.ps2_clk = 1;
-    }
-
-    // --------------------------------------------------------
-    // Send one complete PS/2 frame
-    //
-    // Frame:
-    // START + 8 DATA + PARITY + STOP
-    //
-    // Data transmission order: LSB first
-    //
-    // corrupt_parity:
-    //     1 = deliberately send wrong parity
-    //
-    // bad_stop:
-    //     1 = deliberately send STOP = 0
-    // --------------------------------------------------------
-
-    void send_frame(
-        uint8_t data,
-        bool corrupt_parity = false,
-        bool bad_stop = false
-    ) {
-
-        std::cout
-            << "\n[TX] Send data = 0x"
-            << std::hex
-            << std::uppercase
-            << std::setw(2)
-            << std::setfill('0')
-            << static_cast<int>(data)
-            << std::dec
-            << std::endl;
-
-        // 1. START bit = 0
-        send_bit(0);
-
-        // 2. Eight data bits, LSB first
-        for (int i = 0; i < 8; i++) {
-
-            uint8_t bit = (data >> i) & 0x01;
-
-            send_bit(bit);
-        }
-
-        // 3. Odd parity bit
-        uint8_t parity = odd_parity(data);
-
-        if (corrupt_parity) {
-            parity ^= 1;
-            std::cout << "[TX] Inject parity error\n";
-        }
-
-        send_bit(parity);
-
-        // 4. STOP bit
-        uint8_t stop_bit = bad_stop ? 0 : 1;
-
-        if (bad_stop) {
-            std::cout << "[TX] Inject stop-bit error\n";
-        }
-
-        send_bit(stop_bit);
-
-        // Return DATA to idle level
-        dut.ps2_data = 1;
-
-        // Leave sufficient idle time between frames
-        run_cycles(PS2_HALF_PERIOD_CYCLES * 2);
-    }
-
-    // --------------------------------------------------------
-    // Print received data
-    // --------------------------------------------------------
-
-    void print_received() {
-
-        std::cout << "\n========== RECEIVED DATA ==========\n";
-
-        for (size_t i = 0; i < received_data.size(); i++) {
-
-            std::cout
-                << "Frame "
-                << i
-                << " : 0x"
-                << std::hex
-                << std::uppercase
-                << std::setw(2)
-                << std::setfill('0')
-                << static_cast<int>(received_data[i])
-                << std::dec
-                << std::endl;
-        }
-    }
-
-    // --------------------------------------------------------
-    // Compare received data with expected data
-    // --------------------------------------------------------
-
-    bool check_result(const std::vector<uint8_t>& expected) {
-
-        print_received();
-
-        std::cout << "\n========== TEST RESULT ==========\n";
-
-        if (received_data.size() != expected.size()) {
-
-            std::cout
-                << "[FAIL] Expected "
-                << expected.size()
-                << " frames, received "
-                << received_data.size()
-                << " frames.\n";
-
-            return false;
-        }
-
-        for (size_t i = 0; i < expected.size(); i++) {
-
-            if (received_data[i] != expected[i]) {
-
-                std::cout
-                    << "[FAIL] Frame "
-                    << i
-                    << " mismatch: expected 0x"
-                    << std::hex
-                    << static_cast<int>(expected[i])
-                    << ", got 0x"
-                    << static_cast<int>(received_data[i])
-                    << std::dec
-                    << "\n";
-
-                return false;
-            }
-        }
-
-        std::cout << "[PASS] All received data are correct!\n";
-
-        return true;
+    void reset(int cycles = 5) {
+        dut->rst_n = 0;
+        for (int i = 0; i < cycles; ++i) single_cycle();
+        dut->rst_n = 1;
+        dut->eval();
+        trace->dump(sim_time++);
     }
 };
 
-// ============================================================
-// Main
-// ============================================================
+// ------------------------------------------------------------
+// 解析 hex 文件（兼容 $readmemh）
+//  - 一行可含多个字节，空白分隔   ← 你的文件是单行 128 字节
+//  - 支持 // 注释、@ADDR 地址指令
+// ------------------------------------------------------------
+static bool load_hex_file(const std::string& path, std::vector<uint8_t>& out) {
+    std::ifstream fin(path);
+    if (!fin.is_open()) {
+        printf("ERROR: cannot open '%s' (检查运行目录!)\n", path.c_str());
+        return false;
+    }
 
+    out.clear();
+    std::string line;
+    int lineno = 0;
+
+    while (std::getline(fin, line)) {
+        lineno++;
+
+        // 去掉 // 注释
+        size_t c = line.find("//");
+        if (c != std::string::npos) line = line.substr(0, c);
+
+        std::istringstream iss(line);
+        std::string tok;
+        // 关键：读完整行内所有 token，不止第一个
+        while (iss >> tok) {
+            if (tok[0] == '@') {                       // @ADDR
+                unsigned long addr = 0;
+                try { addr = std::stoul(tok.substr(1), nullptr, 16); }
+                catch (...) {
+                    printf("ERROR: line %d bad address '%s'\n", lineno, tok.c_str());
+                    return false;
+                }
+                if (addr > out.size()) out.resize(addr, 0x00);
+                continue;
+            }
+            unsigned long val = 0;
+            try { val = std::stoul(tok, nullptr, 16); }
+            catch (...) {
+                printf("ERROR: line %d bad token '%s'\n", lineno, tok.c_str());
+                return false;
+            }
+            if (val > 0xFF) {
+                printf("ERROR: line %d token '%s' > 1 byte\n", lineno, tok.c_str());
+                return false;
+            }
+            if (out.size() >= sEMU::ROM_SIZE) {
+                printf("ERROR: program %zu bytes > ROM_SIZE=%zu\n",
+                       out.size() + 1, sEMU::ROM_SIZE);
+                return false;
+            }
+            out.push_back((uint8_t)val);
+        }
+    }
+    return !out.empty();
+}
+
+// ------------------------------------------------------------
+// 直接写入 sEMU 的 public rom（绕过 load_instruction）
+// 返回实际加载的字节数
+// ------------------------------------------------------------
+static std::size_t fill_semu_rom(sEMU& semu, const std::vector<uint8_t>& prog) {
+    // 先整体清零（保证与 $readmemh 未覆盖区域行为一致）
+    for (std::size_t i = 0; i < sEMU::ROM_SIZE; ++i)
+        semu.instruction_rom[i] = 0x00;
+
+    // 写入程序
+    std::size_t n = prog.size();
+    if (n > sEMU::ROM_SIZE) n = sEMU::ROM_SIZE;
+    for (std::size_t i = 0; i < n; ++i)
+        semu.instruction_rom[i] = prog[i];
+
+    semu.program_size = n;            // ← 若你的成员名不同请改这里
+
+    // 逐字节回读校验
+    for (std::size_t i = 0; i < n; ++i) {
+        if (semu.instruction_rom[i] != prog[i]) {
+            printf("VERIFY FAIL @ [%zu]: file=%02x instruction_rom=%02x\n",
+                   i, prog[i], semu.instruction_rom[i]);
+            return 0;
+        }
+    }
+    return n;
+}
+
+// ------------------------------------------------------------
+// GPR 打包 / 提取
+// 约定: R0=gpr[7:0], R1=gpr[15:8], R2=gpr[23:16], R3=gpr[31:24]
+// ------------------------------------------------------------
+static uint32_t pack_gpr(const std::array<uint8_t, 4>& g) {
+    return  (uint32_t)g[0]
+          | ((uint32_t)g[1] << 8)
+          | ((uint32_t)g[2] << 16)
+          | ((uint32_t)g[3] << 24);
+}
+static inline uint8_t extract_gpr(uint32_t p, int i) {
+    return (uint8_t)((p >> (i * 8)) & 0xFF);
+}
+static void print_state(const char* tag, uint8_t pc, uint32_t g) {
+    printf("[%s] PC=%3u | R0=%3u R1=%3u R2=%3u R3=%3u\n",
+           tag, pc,
+           extract_gpr(g, 0), extract_gpr(g, 1),
+           extract_gpr(g, 2), extract_gpr(g, 3));
+}
+
+// ------------------------------------------------------------
+// main
+// ------------------------------------------------------------
 int main(int argc, char** argv) {
-
     Verilated::commandArgs(argc, argv);
-
     Testbench tb;
+    sEMU semu;
 
-    // --------------------------------------------------------
-    // 1. Reset DUT
-    // --------------------------------------------------------
+    // ===== 1. 解析 hex 并直接灌入 semu.instruction_rom =====
+    std::vector<uint8_t> program;
+    if (!load_hex_file("resource/program.hex", program)) return 1;
 
+    printf("Parsed %zu bytes from file. First 16:", program.size());
+    for (size_t i = 0; i < 16 && i < program.size(); ++i)
+        printf(" %02x", program[i]);
+    printf("\n");
+
+    std::size_t loaded = fill_semu_rom(semu, program);
+    if (loaded == 0) {
+        printf("ERROR: sEMU instruction_rom verify failed\n");
+        return 1;
+    }
+    printf("Loaded %zu bytes into sEMU.instruction_rom, verify OK. ROM_SIZE=%zu\n",
+           loaded, sEMU::ROM_SIZE);
+
+    // 真实程序长度（去掉末尾 0x00 填充）
+    std::size_t real_size = program.size();
+    while (real_size > 0 && program[real_size - 1] == 0x00) real_size--;
+    printf("Real program length: %zu bytes\n", real_size);
+
+    // ===== 2. 复位 DUT =====
     tb.reset();
+    printf("Reset done, start co-simulation...\n\n");
 
-    // --------------------------------------------------------
-    // 2. Normal frames
-    // --------------------------------------------------------
+    // ===== 3. 逐周期比对 =====
+    int step = 0;
+    bool has_error = false;
 
-    tb.send_frame(0x15);  // Q make code (Set 2)
-    tb.send_frame(0x1D);  // W make code (Set 2)
-    tb.send_frame(0x96);  // Bit-order test
+    while (step < tb.max_step) {
+        tb.single_cycle();
 
-    // --------------------------------------------------------
-    // 3. Invalid parity frame
-    // --------------------------------------------------------
+        bool emu_alive = semu.inst_cycle();
+        if (!emu_alive) {
+            printf("\nsEMU stopped at step %d (PC=%u).\n", step, semu.PC);
+            break;
+        }
 
-    tb.send_frame(0x55, true, false);
+        uint32_t dut_gpr  = tb.dut->gpr;
+        uint32_t semu_gpr = pack_gpr(semu.GPR);
+        uint8_t  dut_pc   = tb.dut->pc;
+        uint8_t  semu_pc  = semu.PC;
 
-    // --------------------------------------------------------
-    // 4. Invalid stop-bit frame
-    // --------------------------------------------------------
+        print_state("DUT ", dut_pc,  dut_gpr);
+        print_state("SEMU", semu_pc, semu_gpr);
 
-    tb.send_frame(0xAA, false, true);
+        if (dut_pc != semu_pc) {
+            printf(" !! MISMATCH: PC dut=%u emu=%u\n", dut_pc, semu_pc);
+            has_error = true;
+        }
+        if (dut_gpr != semu_gpr) {
+            has_error = true;
+            printf(" !! GPR MISMATCH: dut=0x%08X emu=0x%08X\n",
+                   dut_gpr, semu_gpr);
+            for (int i = 0; i < 4; ++i) {
+                uint8_t d = extract_gpr(dut_gpr, i);
+                uint8_t r = extract_gpr(semu_gpr, i);
+                if (d != r) printf(" -> R%d: dut=%u emu=%u\n", i, d, r);
+            }
+        }
+        step++;
+    }
 
-    // --------------------------------------------------------
-    // 5. Test recovery after errors
-    // --------------------------------------------------------
-
-    tb.send_frame(0xF0);  // Break code prefix
-    tb.send_frame(0x15);  // Q break code
-
-    // --------------------------------------------------------
-    // 6. Check results
-    // --------------------------------------------------------
-
-    const std::vector<uint8_t> expected = {
-        0x15,
-        0x1D,
-        0x96,
-        0xF0,
-        0x15
-    };
-
-    bool pass = tb.check_result(expected);
-
-    // --------------------------------------------------------
-    // 7. Finish
-    // --------------------------------------------------------
-
-    std::cout << "\nWaveform: ps2_receiver.vcd\n";
-
-    return pass ? 0 : 1;
+    // ===== 4. 结果 =====
+    if (has_error) { printf("\n*** TEST FAILED ***\n"); return 1; }
+    printf("\n*** TEST PASSED (%d steps) ***\n", step);
+    return 0;
 }

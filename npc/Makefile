@@ -20,6 +20,10 @@ BUILD_DIR := build
 
 VERILATOR_FLAGS ?= -Wall
 VERILATOR_FLAGS += --trace-vcd --timescale 1ns/1ps
+VERILATOR_FLAGS += \
+	-Wno-DECLFILENAME \
+	-Wno-UNUSEDSIGNAL
+
 
 
 # =====================================================

@@ -1,52 +1,78 @@
-`timescale 1ns/1ps
+`timescale 10ns/1ps
 
-module top#(
-    parameter DEPTH = 16,
-    parameter WIDTH = 8
-)(
-    input rst_n,
+module top(
     input clk,
-    input wr_en,
-    input [WIDTH - 1:0] wr_data,
-    input rd_en,
-    output reg [WIDTH - 1:0] rd_data,
-    output full,
-    output empty
+    input rst_n,
+    output wire [31:0] gpr,
+    output wire [7:0] pc
 );
 
+    wire [7:0] new_pc;
+    wire branch;
 
-    reg [$clog2(DEPTH):0] head;
-    reg [$clog2(DEPTH):0] tail;
-    reg [WIDTH - 1:0] mem [DEPTH - 1:0];
+    wire [7:0] instruction;
 
-    assign full = (head[$clog2(DEPTH)] != tail[$clog2(DEPTH)])&(head[$clog2(DEPTH)-1:0] == tail[$clog2(DEPTH)-1:0]);
-    assign empty = (head == tail); 
+    wire [7:0] output_0;
+    wire [7:0] output_1;
 
-    wire wr_ac = ~full & wr_en;
-    wire rd_ac = ~empty & rd_en;
+    wire output_en_0;
+    wire output_en_1;
+    wire write_en;
 
-    //write
-    always@(posedge clk) begin
-        if(!rst_n) begin
-            head <= 0;
-        end else if(wr_ac) begin
-            head <= head + 1;
-            mem[head[$clog2(DEPTH)-1:0]] <= wr_data;
-        end else begin
-            head <= head;
-        end
-    end
+    wire [1:0] gpr_addr_w;
+    wire [1:0] gpr_addr_r_0;
+    wire [1:0] gpr_addr_r_1;
 
-    //read
-    always@(posedge clk) begin
-        if(!rst_n) begin
-            tail <= 0;
-        end else if(rd_ac) begin
-            tail <= tail + 1;
-            rd_data <= mem[tail[$clog2(DEPTH)-1:0]];
-        end else begin
-            tail <= tail;
-        end
-    end
+    wire [7:0] data;
+
+    get_instruction gi(
+        .clk(clk),
+        .rst_n(rst_n),
+        .new_pc(new_pc),
+        .branch(branch),
+        .pc(pc)
+    );
+
+    branch b(
+        .rs_val_1(output_0),
+        .rs_val_2(output_1),
+        .instruction(instruction),
+        .pc(pc),
+        .branch(branch),
+        .new_pc(new_pc)
+    );
+
+    control ctl(
+        .instruction(instruction),
+        .output_0(output_0),
+        .output_1(output_1),
+        .output_en_0(output_en_0),
+        .output_en_1(output_en_1),
+        .gpr_addr_r_0(gpr_addr_r_0),
+        .gpr_addr_r_1(gpr_addr_r_1),
+        .gpr_addr_w(gpr_addr_w),
+        .write_en(write_en),
+        .data(data)
+    );
+
+    instruction_mem im(
+        .pc(pc),
+        .instruction(instruction)
+    );
+
+    execute ex(
+        .rst_n(rst_n),
+        .clk(clk),
+        .output_en_0(output_en_0),
+        .output_en_1(output_en_1),
+        .gpr_addr_r_0(gpr_addr_r_0),
+        .gpr_addr_r_1(gpr_addr_r_1),
+        .gpr_addr_w(gpr_addr_w),
+        .write_en(write_en),
+        .data(data),
+        .output_0(output_0),
+        .output_1(output_1),
+        .gpr_debug(gpr)
+    );
 
 endmodule
