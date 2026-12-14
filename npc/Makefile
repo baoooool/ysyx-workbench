@@ -23,7 +23,8 @@ VERILATOR_FLAGS += --trace-vcd --timescale 1ns/1ps
 VERILATOR_FLAGS += \
 	-Wno-DECLFILENAME \
 	-Wno-UNUSEDSIGNAL
-
+# Verilog include search paths
+VERILATOR_FLAGS += -I$(abspath $(VSRCDIR))
 
 
 # =====================================================
@@ -32,7 +33,7 @@ VERILATOR_FLAGS += \
 
 # Verilog source files
 VSRCS := $(shell find $(VSRCDIR) -type f \
-	\( -name '*.v' -o -name '*.sv' \) | sort)
+	\( -name '*.v' -o -name '*.sv' -o -name '*.vh' \) | sort)
 
 # All C/C++ source files
 CSRCS := $(shell find $(CSRCDIR) -type f \
