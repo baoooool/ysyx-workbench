@@ -9,6 +9,7 @@ module GPR(
     output [`XLEN-1:0] rs1_val,
     output [`XLEN-1:0] rs2_val,
     input [`XLEN-1:0] rd_val,
+    input gpr_wb_en,
     output [`XLEN-1:0] gpr_out [0:`GPR_NUM-1] //DEBUG
 );
 
@@ -36,7 +37,7 @@ module GPR(
             for(integer i = 0; i <=`GPR_NUM - 2; i++) begin
                 gpr[i] <= 0;
             end
-        end else if (rd_addr != 0) begin
+        end else if (rd_addr != 0 && gpr_wb_en) begin
             gpr[rd_addr - 1] <= rd_val;
         end
     end

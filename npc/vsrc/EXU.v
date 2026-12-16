@@ -8,14 +8,15 @@ module EXU(
     output [`XLEN-1:0] alu_result
 );
 
-    localparam OP_RS_NUM = 1;
+    localparam OP_RS_NUM = 3;
     localparam OP_RS_WIDTH = 2;
 
     wire [`XLEN-1:0] op1;
     wire [`XLEN-1:0] op2;
 
     localparam IMM_RS1 = 2'b01;
-    
+    localparam RS1_RS2 = 2'b10;
+    localparam IMM_ZERO =2'b11;
     
     assign alu_result = op1 + op2;
 
@@ -26,7 +27,7 @@ module EXU(
     ) op1_select (
         .key(ctl),
         .out(op1),
-        .lut({IMM_RS1,imm})
+        .lut({IMM_RS1,imm,RS1_RS2,rs1_val,IMM_ZERO,imm})
     );
 
     MuxKey #(
@@ -36,10 +37,8 @@ module EXU(
     ) op2_select (
         .key(ctl),
         .out(op2),
-        .lut({IMM_RS1,rs1_val})
+        .lut({IMM_RS1,rs1_val,RS1_RS2,rs2_val,IMM_ZERO,32'b0})
     );
-
-
 
 
 endmodule
