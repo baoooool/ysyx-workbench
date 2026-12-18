@@ -141,13 +141,13 @@ module IDU(
             7'b0100011: begin
                 if(funct3 == 3'b000) begin //sb
                     ctl_exu = 2'b01; //imm and rsi
-                    ctl_wbu = 2'b00;
-                    imm_ctl = I_TYPE;
+                    ctl_wbu = 2'b00; 
+                    imm_ctl = S_TYPE;
                     ctl_lsu = 3'b011; //sb
                 end else if(funct3 == 3'b010) begin  //sw
                     ctl_exu = 2'b01; //imm and rsi
                     ctl_wbu = 2'b00;
-                    imm_ctl = I_TYPE;
+                    imm_ctl = S_TYPE;
                     ctl_lsu = 3'b100; //sw
                 end else begin
                     ctl_exu = 0;

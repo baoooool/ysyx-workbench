@@ -17,7 +17,7 @@ module WBU(
     wire [`XLEN-1:0] new_pc_norm;
     assign new_pc_norm = pc + `PC_STRIDE;
 
-    assign gpr_wb_en = (ctl == GPR_WRITE_BACK_ALU || ctl == GPR_WRITE_BACK_MEM);
+    assign gpr_wb_en = (ctl != 0);
 
     MuxKeyWithDefault #(
         .NR_KEY(3),

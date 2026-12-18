@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
 
     int step = 0;
     try {
-        while (step < 6) {
+        while (step < 100) {
 
 
             bool emu_alive = miniemu.inst_cycle();
@@ -120,7 +120,7 @@ int main(int argc, char** argv) {
                 printf("\nVtop e_break and emu both stop.\n");
                 break;
             }
-            
+
             // 提取当前 CPU 状态
             GprSnapshot semu_gpr = extract_gpr(miniemu);
 
