@@ -1,163 +1,94 @@
-#ifndef PROGRAM_LOADER_H
-#define PROGRAM_LOADER_H
+#ifndef MINIRV_PROGRAM_LOADER_H
+#define MINIRV_PROGRAM_LOADER_H
 
 #include <algorithm>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
-#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "minirv_emu.h"
 
-
-// Program HEX loader for minirv_emu.
-// Format: one 8-bit byte per token, sequential addresses, little-endian
-// byte order for 32-bit instructions. Supports // comments.
-// Does not support @ADDR, 0x-prefixes, or 32-bit instruction words.
+// 从原始 .bin 文件加载程序。
+// .bin 是连续的原始字节，不是 HEX 文本；读取时不做文本解析，也不改变字节顺序。
 namespace program_loader {
 
-namespace detail {
-
-inline bool parse_hex_byte(const std::string& token,
-                           std::uint8_t& value,
-                           const std::string& path,
-                           std::size_t line_number) {
-    if (token.size() != 2) {
-        std::cerr << "ERROR: " << path << ':' << line_number
-                  << ": each token must contain exactly 2 hex digits; got '"
-                  << token << "'\n";
-        return false;
-    }
-
-    unsigned int parsed = 0;
-    for (unsigned char ch : token) {
-        if (!std::isxdigit(ch)) {
-            std::cerr << "ERROR: " << path << ':' << line_number
-                      << ": invalid hex byte token '" << token << "'\n";
-            return false;
-        }
-
-        parsed <<= 4;
-        if (ch >= '0' && ch <= '9') {
-            parsed |= static_cast<unsigned int>(ch - '0');
-        } else if (ch >= 'a' && ch <= 'f') {
-            parsed |= static_cast<unsigned int>(ch - 'a' + 10);
-        } else {
-            parsed |= static_cast<unsigned int>(ch - 'A' + 10);
-        }
-    }
-
-    value = static_cast<std::uint8_t>(parsed);
-    return true;
-}
-
-} // namespace detail
-
-// Parse the HEX file into bytes without modifying the EMU.
-// One token = one byte; token order = increasing ROM byte address.
-inline bool read_hex_file(const std::string& path,
-                          std::vector<std::uint8_t>& bytes) {
-    std::ifstream fin(path);
+// 只读取文件，不修改 EMU。
+inline bool read_binary_file(const std::string& path,
+                             std::vector<std::uint8_t>& bytes) {
+    std::ifstream fin(path, std::ios::binary | std::ios::ate);
     if (!fin.is_open()) {
-        std::cerr << "ERROR: cannot open HEX file '" << path
+        std::cerr << "ERROR: cannot open binary file '" << path
                   << "' (check the working directory)\n";
         return false;
     }
 
-    bytes.clear();
-    std::string line;
-    std::size_t line_number = 0;
-
-    while (std::getline(fin, line)) {
-        ++line_number;
-
-        // Remove // comments. The remaining tokens are whitespace-separated.
-        const std::size_t comment_pos = line.find("//");
-        if (comment_pos != std::string::npos) {
-            line.erase(comment_pos);
-        }
-
-        std::istringstream line_stream(line);
-        std::string token;
-        while (line_stream >> token) {
-            if (bytes.size() >= minirv_emu::MEM_SIZE) {
-                std::cerr << "ERROR: program exceeds MEM_SIZE = "
-                          << minirv_emu::MEM_SIZE << " bytes\n";
-                return false;
-            }
-
-            std::uint8_t byte_value = 0;
-            if (!detail::parse_hex_byte(token, byte_value, path, line_number)) {
-                return false;
-            }
-            bytes.push_back(byte_value);
-        }
-    }
-
-    if (fin.bad()) {
-        std::cerr << "ERROR: I/O error while reading HEX file '" << path << "'\n";
+    const std::streampos end_pos = fin.tellg();
+    if (end_pos == std::streampos(-1)) {
+        std::cerr << "ERROR: cannot determine the size of binary file '"
+                  << path << "'\n";
         return false;
     }
 
-    if (bytes.empty()) {
-        std::cerr << "ERROR: HEX file is empty: '" << path << "'\n";
+    const std::streamoff file_size = static_cast<std::streamoff>(end_pos);
+    if (file_size <= 0) {
+        std::cerr << "ERROR: binary file is empty: '" << path << "'\n";
         return false;
     }
 
-    // The current EMU only supports 32-bit instructions (no RVC yet).
-    if ((bytes.size() % 4u) != 0u) {
-        std::cerr << "ERROR: program contains " << bytes.size()
-                  << " bytes; size must be a multiple of 4 for this RV32 EMU\n";
+    if (static_cast<std::uintmax_t>(file_size) > minirv_emu::MEM_SIZE) {
+        std::cerr << "ERROR: program size " << file_size
+                  << " bytes exceeds sEMU MEM_SIZE = "
+                  << minirv_emu::MEM_SIZE << " bytes\n";
+        return false;
+    }
+
+    bytes.resize(static_cast<std::size_t>(file_size));
+    fin.seekg(0, std::ios::beg);
+    if (!fin) {
+        std::cerr << "ERROR: failed to seek to the beginning of binary file '"
+                  << path << "'\n";
+        bytes.clear();
+        return false;
+    }
+
+    fin.read(reinterpret_cast<char*>(bytes.data()),
+             static_cast<std::streamsize>(bytes.size()));
+    if (fin.gcount() != static_cast<std::streamsize>(bytes.size())) {
+        std::cerr << "ERROR: incomplete read while loading binary file '"
+                  << path << "'\n";
+        bytes.clear();
         return false;
     }
 
     return true;
 }
 
-// Read the file and load it into emu.memory.
-// On success, 'program' receives the parsed bytes and emu.program_size is set.
-// As in the original fill_semu_rom(), ROM is cleared first, but PC and GPR
-// are deliberately left unchanged.
+// 读取 .bin，并装入 emu.memory 的起始位置。
+// 成功时 program 保存文件的原始字节，emu.program_size 保存实际文件大小。
+// 与原来的 HEX loader 一样，这里清空整个 EMU 内存，但不修改 PC 和 GPR。
 inline bool load_program(minirv_emu& emu,
                          const std::string& path,
                          std::vector<std::uint8_t>& program) {
-    std::vector<std::uint8_t> parsed_program;
-    if (!read_hex_file(path, parsed_program)) {
+    std::vector<std::uint8_t> binary;
+    if (!read_binary_file(path, binary)) {
         return false;
     }
 
-    // read_hex_file() already checks this; keep the guard at the copy boundary.
-    if (parsed_program.size() > minirv_emu::MEM_SIZE) {
-        std::cerr << "ERROR: program exceeds sEMU ROM capacity\n";
+    // 在拷贝边界再检查一次，避免未来调整 read_binary_file() 时越界。
+    if (binary.size() > minirv_emu::MEM_SIZE) {
+        std::cerr << "ERROR: program exceeds sEMU memory capacity\n";
         return false;
     }
 
-    // Keep the behavior of the original fill_semu_rom(): clear all ROM bytes,
-    // copy the program, then record its exact byte length.
-    emu.memory.fill(0x00);
-    std::copy(parsed_program.begin(),
-              parsed_program.end(),
-              emu.memory.begin());
-    emu.program_size = parsed_program.size();
+    std::fill(emu.memory.begin(), emu.memory.end(), 0x00);
+    std::copy(binary.begin(), binary.end(), emu.memory.begin());
+    emu.program_size = binary.size();
+    program = std::move(binary);
 
-    // Verify the copy before reporting success.
-    for (std::size_t i = 0; i < parsed_program.size(); ++i) {
-        if (emu.memory[i] != parsed_program[i]) {
-            std::cerr << "ERROR: ROM verify failed at byte address " << i
-                      << ": file=0x" << std::hex
-                      << static_cast<unsigned int>(parsed_program[i])
-                      << ", ROM=0x"
-                      << static_cast<unsigned int>(emu.memory[i])
-                      << std::dec << '\n';
-            return false;
-        }
-    }
-
-    program = parsed_program;
     return true;
 }
 

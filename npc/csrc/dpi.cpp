@@ -12,8 +12,16 @@ void ebreak()
 }
 
 int pmem_read(int raddr) {
-    // 总是读取地址为`raddr & ~0x3u`的4字节返回
-    if(pmem_ptr == NULL){return 0;}
+    std::fprintf(stderr,
+        "[DPI READ] pmem_ptr=%p, raddr=0x%08x\n",
+        static_cast<void*>(pmem_ptr),
+        static_cast<std::uint32_t>(raddr));
+
+    if (pmem_ptr == nullptr) {
+        std::fprintf(stderr, "[DPI ERROR] pmem_ptr is NULL\n");
+        std::abort();
+    }
+
     return pmem_ptr->pmem_read(raddr);
 }
 

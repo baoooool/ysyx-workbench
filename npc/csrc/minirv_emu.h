@@ -7,20 +7,27 @@
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
+#include <vector>
 
 class minirv_emu {
 public:
-    static constexpr std::size_t MEM_SIZE = 1024;
+    static constexpr std::size_t MEM_SIZE = 128 * 1024 * 1024;
     static constexpr std::size_t GPR_SIZE = 32;
+    static constexpr std::size_t MEM_OFFSET = 0x80000000;
 
-    std::array<std::uint8_t, MEM_SIZE> memory{};
+    std::vector<std::uint8_t> memory;
     std::array<std::uint32_t, GPR_SIZE> GPR{};
 
-    std::uint32_t PC = 0;
+    std::uint32_t PC = MEM_OFFSET;
     std::uint32_t ebreak_flag = 0;
 
     // 已加载的程序字节数
     std::size_t program_size = 0;
+
+    minirv_emu()
+        : memory(MEM_SIZE, 0)
+    {
+    }
 
     // 计算有效地址，并检查本次访问的内存范围
     std::uint32_t address_check_and_get(
@@ -31,6 +38,8 @@ public:
     ) const {
         // RV32 地址计算，按 32 位无符号数进行运算
         std::uint32_t address = rs1 + offset;
+
+        address = address - MEM_OFFSET;
 
         std::size_t addr = static_cast<std::size_t>(address);
 
@@ -72,6 +81,8 @@ public:
         // 检查是否还有完整的 4 字节指令可以读取
         std::size_t pc = static_cast<std::size_t>(PC);
 
+        pc = pc - MEM_OFFSET;
+        
         if (pc > program_size ||
             program_size - pc < 4) {
             std::printf("PC exceeds loaded program\n");
@@ -80,10 +91,10 @@ public:
 
         // 小端序读取 32 bit 指令
         std::uint32_t inst =
-            static_cast<std::uint32_t>(memory[PC]) |
-            (static_cast<std::uint32_t>(memory[PC + 1]) << 8) |
-            (static_cast<std::uint32_t>(memory[PC + 2]) << 16) |
-            (static_cast<std::uint32_t>(memory[PC + 3]) << 24);
+            static_cast<std::uint32_t>(memory[pc]) |
+            (static_cast<std::uint32_t>(memory[pc + 1]) << 8) |
+            (static_cast<std::uint32_t>(memory[pc + 2]) << 16) |
+            (static_cast<std::uint32_t>(memory[pc + 3]) << 24);
 
         // =====================================================
         // Instruction decode
@@ -169,6 +180,8 @@ public:
                     4
                 );
 
+            
+
             GPR[rd] =
                 static_cast<std::uint32_t>(memory[address]) |
                 (static_cast<std::uint32_t>(memory[address + 1]) << 8) |
@@ -180,6 +193,7 @@ public:
 
         // LBU
         else if ((opcode == 0x03) && (func3 == 0x04)) {
+
 
             std::uint32_t address =
                 address_check_and_get(
@@ -196,6 +210,7 @@ public:
 
         // SW
         else if ((opcode == 0x23) && (func3 == 0x02)) {
+
 
             std::uint32_t address =
                 address_check_and_get(
@@ -222,6 +237,7 @@ public:
 
         // SB
         else if ((opcode == 0x23) && (func3 == 0x00)) {
+
 
             std::uint32_t address =
                 address_check_and_get(

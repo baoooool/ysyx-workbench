@@ -44,7 +44,7 @@ module IDU(
     //assign jalr = (opcode == 7'b1100111 && funct3 == 3'b000);
 
     assign ext_imm_11_0 = {{20{imm_11_0[11]}}, imm_11_0};
-    assign ext_imm_31_12 = {imm_31_12,{12{imm_11_0[11]}}};
+    assign ext_imm_31_12 = {imm_31_12,12'b0};
     assign s_imm = {{20{imm_11_5[6]}}, imm_11_5,imm_4_0};
 
     MuxKey #(

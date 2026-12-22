@@ -1,3 +1,8 @@
+NPC_HOME := $(abspath $(AM_HOME)/../npc)
+
+NPC_TOP ?= top
+NPC_SIM := $(NPC_HOME)/build/V$(NPC_TOP)
+
 AM_SRCS := riscv/npc/start.S \
            riscv/npc/trm.c \
            riscv/npc/ioe.c \
@@ -26,6 +31,10 @@ image: image-dep
 	@$(OBJCOPY) -S --set-section-flags .bss=alloc,contents -O binary $(IMAGE).elf $(IMAGE).bin
 
 run: insert-arg
-	echo "TODO: add command here to run simulation"
+	@echo "+ COMPILE NPC SIMULATOR"
+	$(MAKE) -C $(NPC_HOME) compile
+
+	@echo "+ RUN NPC SIMULATOR"
+	@"$(NPC_SIM)" "$(abspath $(IMAGE).bin)"
 
 .PHONY: insert-arg

@@ -12,14 +12,19 @@ module IFU(
 
     always@(posedge clk) begin
         if(!rst_n) begin
-            pc <= 0;
+            pc <= 32'h80000000;
         end else begin
             pc <= new_pc;
         end
     end
 
-    always@(*) begin
+always @(*) begin
+    if (!rst_n) begin
+        inst = 32'h00000013;  // RV32I NOP
+    end
+    else begin
         inst = pmem_read(pc);
     end
+end
 
 endmodule

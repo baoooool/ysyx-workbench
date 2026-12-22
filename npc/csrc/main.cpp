@@ -57,6 +57,8 @@ static void print_state(
     printf("==========================\n");
 }
 
+
+
 // ------------------------------------------------------------
 // main
 // ------------------------------------------------------------
@@ -65,42 +67,42 @@ int main(int argc, char** argv) {
     pmem_ptr = &pmem;
     minirv_emu miniemu;
     Testbench tb;
-
-
-    // ===== 加载程序到 minirv_emu ===== //
     std::vector<uint8_t> program;
 
+    //加载到emu
+    // 获取程序文件路径
+    const std::string program_path =
+        (argc > 1) ? argv[1] : "resource/program.bin";
+
+    printf("\n[MAIN] program path: %s\n", program_path.c_str());
+
+    // 加载到 emu
     if (!program_loader::load_program(
             miniemu,
-            "resource/program.hex",
+            program_path,
             program
         )) {
         return 1;
     }
+    
+    printf("\n[EMU] emu program loaded.\n");
 
-    std::size_t loaded = program.size();
-
-    printf("Parsed %zu bytes from file. First 16:", loaded);
-
-    for (size_t i = 0; i < 16 && i < program.size(); ++i) {
-        printf(" %02x", program[i]);
-    }
-    printf("\n");
-
-    printf("Loaded %zu bytes into minirv_emu.memory, "
-        "verify OK. MEM_SIZE=%zu\n",
-        loaded, minirv_emu::MEM_SIZE);
-
-    // 加载程序到pmem
-    pmem.load_blob(0, program.data(), program.size());
+    // 加载到 vtop 的 PMEM
+    pmem.load_blob(
+        Pmem::MEM_OFFSET,
+        program.data(),
+        program.size()
+    );
+    printf("\n[PMEM] pmem program loaded.\n");
 
     // 初始化vtop // 
     tb.reset();
     //此时clk = 1
+    printf("\n [VTOP] vtop reset, loop begin");
 
     int step = 0;
     try {
-        while (step < 100) {
+        while (step < 40) {
 
 
             bool emu_alive = miniemu.inst_cycle();
@@ -112,12 +114,17 @@ int main(int argc, char** argv) {
             }
             if (miniemu.ebreak_flag) {
                 printf("\nsEMU e_break at step %d (PC=%u).\n", step, miniemu.PC);
+                break;
             }
             if (g_ebreak_hit) {
                 printf("\nVtop e_break at step %d (PC=%u).\n", step, tb.dut->pc);
-            }
-            if (g_ebreak_hit&&miniemu.ebreak_flag) {
-                printf("\nVtop e_break and emu both stop.\n");
+                GprSnapshot vtop_gpr = tb.get_gpr();
+                if(!vtop_gpr[10]){
+                    printf("\nHIT GOOD TRAP.\n");
+                }else{
+                    printf("\nHIT BAD TRAP.\n");
+                    return 1;
+                }
                 break;
             }
 
