@@ -238,6 +238,10 @@ public:
         // SB
         else if ((opcode == 0x23) && (func3 == 0x00)) {
 
+            if (old_gpr_rs1+imm_s_signed == 0x10000000) {  // 写入UART
+                //printf("\n[EMU] UART USED\n"); // 在stdio.h中定义
+            }
+            else{
 
             std::uint32_t address =
                 address_check_and_get(
@@ -249,6 +253,7 @@ public:
 
             memory[address] =
                 static_cast<std::uint8_t>(old_gpr_rs2);
+            }
 
             PC += 4;
         }

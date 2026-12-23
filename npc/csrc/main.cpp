@@ -98,11 +98,11 @@ int main(int argc, char** argv) {
     // 初始化vtop // 
     tb.reset();
     //此时clk = 1
-    printf("\n [VTOP] vtop reset, loop begin");
+    //printf("\n [VTOP] vtop reset, loop begin");
 
     int step = 0;
     try {
-        while (step < 40) {
+        while (1) {
 
 
             bool emu_alive = miniemu.inst_cycle();
@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
                 break;
             }
             if (g_ebreak_hit) {
-                printf("\nVtop e_break at step %d (PC=%u).\n", step, tb.dut->pc);
+                //printf("\nVtop e_break at step %d (PC=%u).\n", step, tb.dut->pc);
                 GprSnapshot vtop_gpr = tb.get_gpr();
                 if(!vtop_gpr[10]){
                     printf("\nHIT GOOD TRAP.\n");
@@ -136,17 +136,19 @@ int main(int argc, char** argv) {
             GprSnapshot vtop_gpr = tb.get_gpr();
 
             // 显示当前状态
-            printf("\nstep:%d\n",step);
-            print_state("SEMU", semu_pc, semu_gpr);
-            print_state("vtop",tb.dut->pc,vtop_gpr);
+            //printf("\nstep:%d\n",step);
+            //print_state("SEMU", semu_pc, semu_gpr);
+            //print_state("vtop",tb.dut->pc,vtop_gpr);
 
             if(semu_pc != tb.dut->pc){
                 printf("\nVtop and emu pc differs!!.\n");
+                return 1;
             }
 
             for(int i = 0; i < minirv_emu:: GPR_SIZE; i++){
                 if(semu_gpr[i]!=vtop_gpr[i]){
                     printf("\nVtop and emu gpr[%d] differs!!.\n",i);
+                    return 1;
                 }
             }
 

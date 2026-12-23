@@ -25,11 +25,11 @@ module LSU(
                 mem_val = 0;
             end
             LW:begin
-                $display("[LSU] LW  ctl=%b address=%h", ctl, address);
+                //$display("\n[LSU] LW  ctl=%b address=%h\n", ctl, address);
                 mem_val = pmem_read(address);
             end
             LBU:begin
-                $display("[LSU] LBU  ctl=%b address=%h", ctl, address);
+                //$display("\n[LSU] LBU  ctl=%b address=%h\n", ctl, address);
                 mem_val = ((pmem_read(address)) >> (8 * address[1:0])) & 32'h000000FF;
             end
         endcase
@@ -41,11 +41,11 @@ module LSU(
             default:begin
             end
             SB:begin
-                $display("[LSU] SB  address=%h", address);
+                //$display("\n[LSU] SB  address=%h\n", address);
                 pmem_write(address, rs2_val << (8 * address[1:0]), 8'b00000001 << address[1:0]);
             end
             SW:begin
-                $display("[LSU] SW  address=%h", address);
+                //$display("\n[LSU] SW  address=%h\n", address);
                 pmem_write(address, rs2_val, 8'b00001111);
             end
         endcase
