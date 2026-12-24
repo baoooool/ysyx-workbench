@@ -8,7 +8,6 @@
 #include <sstream>
 
 #include "testbench.h"
-#include "minirv_emu.h"
 #include "program_loader.h"
 #include "Vtop.h"
 #include "dpi.h"
@@ -66,6 +65,7 @@ int main(int argc, char** argv) {
     Pmem pmem;
     pmem_ptr = &pmem;
     minirv_emu miniemu;
+    miniemu_ptr = &miniemu;
     Testbench tb;
     std::vector<uint8_t> program;
 
@@ -104,9 +104,15 @@ int main(int argc, char** argv) {
     try {
         while (1) {
 
+            miniemu_ptr->current_time_low32   = static_cast<int>(current_time_64 & 0xffffffff);
+            miniemu_ptr->current_time_upper32 = static_cast<int>(current_time_64 >> 32);
+            current_time_64 = get_time();
 
-            bool emu_alive = miniemu.inst_cycle();
+            //printf("\n========== BEFORE NPC ==========\n");
             tb.single_cycle();
+            //printf("\n========== AFTER NPC ==========\n");
+            bool emu_alive = miniemu.inst_cycle();
+            //printf("\n========== AFTER EMU ==========\n");
 
             if (!emu_alive) {
                 printf("\nsEMU stopped at step %d (PC=%u).\n", step, miniemu.PC);
@@ -148,6 +154,9 @@ int main(int argc, char** argv) {
             for(int i = 0; i < minirv_emu:: GPR_SIZE; i++){
                 if(semu_gpr[i]!=vtop_gpr[i]){
                     printf("\nVtop and emu gpr[%d] differs!!.\n",i);
+                    printf("\nstep:%d\n",step);
+                    print_state("SEMU", semu_pc, semu_gpr);
+                    print_state("vtop",tb.dut->pc,vtop_gpr);
                     return 1;
                 }
             }

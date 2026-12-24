@@ -18,6 +18,10 @@ public:
     std::vector<std::uint8_t> memory;
     std::array<std::uint32_t, GPR_SIZE> GPR{};
 
+    int uart_status = 1;
+    int current_time_low32 = 0;
+    int current_time_upper32 = 0;
+
     std::uint32_t PC = MEM_OFFSET;
     std::uint32_t ebreak_flag = 0;
 
@@ -171,41 +175,67 @@ public:
 
         // LW
         else if ((opcode == 0x03) && (func3 == 0x02)) {
+            if(old_gpr_rs1+signed_imm_11_0 == 0x20000000) {  // 检查时间
+                // printf(
+                //     "\n[EMU TIMER READ]\n"
+                //     "PC       = 0x%08X\n"
+                //     "rd       = x%u\n"
+                //     "low32    = 0x%08X\n",
+                //     PC,
+                //     rd,
+                //     current_time_low32
+                // );
+                GPR[rd] = current_time_low32;
+            }
+            else if(old_gpr_rs1+signed_imm_11_0 == 0x20000004){
+                // printf(
+                //     "\n[EMU TIMER READ]\n"
+                //     "PC       = 0x%08X\n"
+                //     "rd       = x%u\n"
+                //     "upper32    = 0x%08X\n",
+                //     PC,
+                //     rd,
+                //     current_time_upper32
+                // );
+                GPR[rd] = current_time_upper32;
+            }
+            else{
+                std::uint32_t address =
+                    address_check_and_get(
+                        "LW",
+                        old_gpr_rs1,
+                        signed_imm_11_0,
+                        4
+                    );
 
-            std::uint32_t address =
-                address_check_and_get(
-                    "LW",
-                    old_gpr_rs1,
-                    signed_imm_11_0,
-                    4
-                );
-
-            
-
-            GPR[rd] =
-                static_cast<std::uint32_t>(memory[address]) |
-                (static_cast<std::uint32_t>(memory[address + 1]) << 8) |
-                (static_cast<std::uint32_t>(memory[address + 2]) << 16) |
-                (static_cast<std::uint32_t>(memory[address + 3]) << 24);
-
+                GPR[rd] =
+                    static_cast<std::uint32_t>(memory[address]) |
+                    (static_cast<std::uint32_t>(memory[address + 1]) << 8) |
+                    (static_cast<std::uint32_t>(memory[address + 2]) << 16) |
+                    (static_cast<std::uint32_t>(memory[address + 3]) << 24);
+            }
             PC += 4;
         }
 
         // LBU
         else if ((opcode == 0x03) && (func3 == 0x04)) {
+            if(old_gpr_rs1+signed_imm_11_0 == 0x10000004) {  // 检查UART状态位
+                GPR[rd] = uart_status;
+            }
+            else{
 
+                std::uint32_t address =
+                    address_check_and_get(
+                        "LBU",
+                        old_gpr_rs1,
+                        signed_imm_11_0,
+                        1
+                    );
 
-            std::uint32_t address =
-                address_check_and_get(
-                    "LBU",
-                    old_gpr_rs1,
-                    signed_imm_11_0,
-                    1
-                );
-
-            GPR[rd] = static_cast<std::uint32_t>(memory[address]);
-
-            PC += 4;
+                GPR[rd] = static_cast<std::uint32_t>(memory[address]);
+            }
+                PC += 4;
+                    
         }
 
         // SW
